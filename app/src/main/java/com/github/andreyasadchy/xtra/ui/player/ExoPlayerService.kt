@@ -62,6 +62,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.ParsingLoadable
 import com.github.andreyasadchy.xtra.R
 import com.github.andreyasadchy.xtra.XtraApp
+import com.github.andreyasadchy.xtra.model.PlaybackState as SavedPlaybackState
 import com.github.andreyasadchy.xtra.model.VideoPosition
 import com.github.andreyasadchy.xtra.model.VideoQuality
 import com.github.andreyasadchy.xtra.model.ui.CustomProxy
@@ -86,6 +87,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import okhttp3.Credentials
 import okhttp3.Request
 import org.chromium.net.CronetEngine
@@ -123,6 +125,8 @@ class ExoPlayerService : BasePlaybackService() {
     private var lastSavedPosition: Long? = null
     private var savePositionTimer: Timer? = null
     private var stopServiceTimer: Timer? = null
+    private var backgrounded = false
+    private val recoveryPreferences by lazy { getSharedPreferences("playback_recovery", MODE_PRIVATE) }
 
     private var customProxyList: List<CustomProxy>? = null
     private var streamProxyList: List<StreamProxy>? = null
@@ -161,9 +165,13 @@ class ExoPlayerService : BasePlaybackService() {
         xtraModule = (application as XtraApp).xtraModule
     }
 
-    private fun create(restorePauseState: Boolean) {
+    private fun create(restorePauseState: Boolean, recoveredStream: SavedPlaybackState? = null) {
         if (!created) {
             created = true
+            if (recoveredStream == null) {
+                clearBackgroundStreamRecovery()
+            }
+            var restoreAudioOnly = recoveredStream != null
             showStreamNotificationSeekbar = prefs().getBoolean(C.PLAYER_SHOW_STREAM_NOTIFICATION_SEEKBAR, true)
             val playerListener = object : Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -239,7 +247,12 @@ class ExoPlayerService : BasePlaybackService() {
                                         add(VideoQuality(VideoQuality.CHAT_ONLY_QUALITY))
                                     }
                                 }
-                            setDefaultQuality()
+                            if (restoreAudioOnly) {
+                                quality = qualities?.find { it.name == VideoQuality.AUDIO_ONLY_QUALITY }
+                                restoreAudioOnly = false
+                            } else {
+                                setDefaultQuality()
+                            }
                             serviceListener?.changePlayerMode()
                             if (quality?.name == VideoQuality.AUDIO_ONLY_QUALITY) {
                                 changeQuality(quality)
@@ -556,6 +569,7 @@ class ExoPlayerService : BasePlaybackService() {
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    updateBackgroundStreamRecovery()
                     updatePlaybackState()
                     updateNotification()
                 }
@@ -565,6 +579,9 @@ class ExoPlayerService : BasePlaybackService() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        clearBackgroundStreamRecovery()
+                    }
                     updatePlaybackState()
                     updateNotification()
                 }
@@ -572,6 +589,7 @@ class ExoPlayerService : BasePlaybackService() {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     updatePlaybackState()
                     if (isPlaying) {
+                        updateBackgroundStreamRecovery()
                         if (savePositionTimer == null && type != STREAM) {
                             savePositionTimer = Timer().apply {
                                 scheduleAtFixedRate(30000, 30000) {
@@ -733,27 +751,31 @@ class ExoPlayerService : BasePlaybackService() {
                     }
                 )
             }
-            start(restorePauseState)
+            start(restorePauseState, recoveredStream)
         }
     }
 
-    private fun start(restorePauseState: Boolean) {
+    private fun start(restorePauseState: Boolean, recoveredStream: SavedPlaybackState?) {
         lifecycleScope.launch {
-            restorePlaybackState()
+            if (recoveredStream == null) {
+                restorePlaybackState()
+            } else {
+                restorePlaybackState(recoveredStream)
+                quality = VideoQuality(VideoQuality.AUDIO_ONLY_QUALITY)
+            }
             when (type) {
                 STREAM -> {
                     started = true
                     serviceListener?.started()
-                    if (!qualities.isNullOrEmpty()) {
-                        if (quality?.name == VideoQuality.AUDIO_ONLY_QUALITY) {
-                            serviceListener?.changePlayerMode()
-                            player?.let { player ->
-                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().apply {
-                                    setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
-                                }.build()
-                            }
+                    if (quality?.name == VideoQuality.AUDIO_ONLY_QUALITY) {
+                        serviceListener?.changePlayerMode()
+                        player?.let { player ->
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().apply {
+                                setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
+                            }.build()
                         }
-                    } else {
+                    }
+                    if (qualities.isNullOrEmpty()) {
                         useCustomProxy = prefs().getBoolean(C.PLAYER_USE_CUSTOM_PROXY, true)
                         if (!useCustomProxy) {
                             useStreamProxy = prefs().getBoolean(C.PLAYER_USE_STREAM_PROXY, false)
@@ -777,6 +799,9 @@ class ExoPlayerService : BasePlaybackService() {
                         }.sortedBy { it.position }
                     }
                     loadStream(restorePauseState)
+                    if (recoveredStream != null && player?.currentMediaItem == null) {
+                        stopSelf()
+                    }
                 }
                 VIDEO -> {
                     started = true
@@ -1604,6 +1629,7 @@ class ExoPlayerService : BasePlaybackService() {
                 }
             }
         }
+        updateBackgroundStreamRecovery()
     }
 
     fun toggleSubtitles(enabled: Boolean) {
@@ -2105,6 +2131,7 @@ class ExoPlayerService : BasePlaybackService() {
     }
 
     fun stop() {
+        clearBackgroundStreamRecovery()
         if (secondaryPlayer != null) {
             secondaryPlayer?.stop()
         }
@@ -2633,6 +2660,8 @@ class ExoPlayerService : BasePlaybackService() {
     }
 
     fun setStopServiceTimer(start: Boolean) {
+        backgrounded = start
+        updateBackgroundStreamRecovery()
         if (start) {
             if (stopServiceTimer == null && player?.isPlaying == false) {
                 stopServiceTimer = Timer().apply {
@@ -2648,6 +2677,52 @@ class ExoPlayerService : BasePlaybackService() {
             stopServiceTimer = null
         }
     }
+
+    private fun updateBackgroundStreamRecovery() {
+        if (!started) return
+        val player = player ?: return
+        val login = channelLogin
+        val checkpoint = if (backgrounded && player.playWhenReady && type == STREAM
+            && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+            && !login.isNullOrBlank() && quality?.name == VideoQuality.AUDIO_ONLY_QUALITY && !restoreQuality
+        ) {
+            xtraModule.json.encodeToString(
+                BackgroundStreamRecovery(
+                    SavedPlaybackState(
+                        type = STREAM,
+                        streamId = streamId,
+                        channelId = channelId,
+                        channelLogin = login,
+                        channelName = channelName,
+                        channelImage = channelImage,
+                        gameId = gameId,
+                        gameSlug = gameSlug,
+                        gameName = gameName,
+                        title = title,
+                        thumbnail = thumbnail,
+                        createdAt = createdAt,
+                        viewerCount = viewerCount,
+                    ),
+                    sleepTimerEndTime,
+                )
+            )
+        } else null
+        if (recoveryPreferences.getString(STREAM_RECOVERY, null) != checkpoint) {
+            recoveryPreferences.edit(commit = true) { putString(STREAM_RECOVERY, checkpoint) }
+        }
+    }
+
+    private fun clearBackgroundStreamRecovery() {
+        if (recoveryPreferences.contains(STREAM_RECOVERY)) {
+            recoveryPreferences.edit(commit = true) { remove(STREAM_RECOVERY) }
+        }
+    }
+
+    @Serializable
+    private data class BackgroundStreamRecovery(
+        val stream: SavedPlaybackState,
+        val sleepTimerEndTime: Long,
+    )
 
     fun toggleDynamicsProcessing(): Boolean {
         if (dynamicsProcessing?.enabled == true) {
@@ -2752,6 +2827,19 @@ class ExoPlayerService : BasePlaybackService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (intent == null && !created) {
+            val recovery = recoveryPreferences.getString(STREAM_RECOVERY, null)?.let {
+                runCatching { xtraModule.json.decodeFromString<BackgroundStreamRecovery>(it) }.getOrNull()
+            }
+            val sleepTimeLeft = recovery?.sleepTimerEndTime?.takeIf { it > 0 }?.minus(System.currentTimeMillis())
+            if (recovery == null || recovery.stream.channelLogin.isNullOrBlank() || (sleepTimeLeft != null && sleepTimeLeft <= 0)) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            backgrounded = true
+            setSleepTimer(sleepTimeLeft ?: 0)
+            create(restorePauseState = true, recoveredStream = recovery.stream)
+        }
         when (intent?.action) {
             INTENT_REWIND -> seekBack()
             INTENT_PLAY_PAUSE -> togglePause()
@@ -2772,6 +2860,7 @@ class ExoPlayerService : BasePlaybackService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        clearBackgroundStreamRecovery()
         savePosition()
         player?.playWhenReady = false
         secondaryPlayer?.playWhenReady = false
@@ -2780,6 +2869,9 @@ class ExoPlayerService : BasePlaybackService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        backgrounded = false
+        clearBackgroundStreamRecovery()
+        sleepTimer?.cancel()
         player?.release()
         secondaryPlayer?.release()
         session?.release()
@@ -2802,6 +2894,7 @@ class ExoPlayerService : BasePlaybackService() {
         const val MEDIA_PLAYLIST_REGEX = "^(?:[a-z0-9-]+\\.playlist\\.(?:live-video|ttvnw)\\.net|video-weaver\\.[a-z0-9-]+\\.hls\\.ttvnw\\.net)$"
 
         private const val NOTIFICATION_ID = 1001
+        private const val STREAM_RECOVERY = "stream"
         private const val GROUP_KEY = "com.github.andreyasadchy.xtra.PLAYBACK_NOTIFICATIONS"
 
         private const val REQUEST_CODE_RESUME = 0

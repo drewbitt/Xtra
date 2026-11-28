@@ -63,46 +63,48 @@ abstract class BasePlaybackService : LifecycleService() {
     protected suspend fun restorePlaybackState() {
         val savedState = xtraModule.playerRepository.getPlaybackStates().firstOrNull()
         xtraModule.playerRepository.deletePlaybackStates()
-        if (savedState != null) {
-            type = savedState.type
-            streamId = savedState.streamId
-            videoId = savedState.videoId
-            clipId = savedState.clipId
-            offlineVideoId = savedState.offlineVideoId
-            channelId = savedState.channelId
-            channelLogin = savedState.channelLogin
-            channelName = savedState.channelName
-            channelImage = savedState.channelImage
-            gameId = savedState.gameId
-            gameSlug = savedState.gameSlug
-            gameName = savedState.gameName
-            title = savedState.title
-            thumbnail = savedState.thumbnail
-            createdAt = savedState.createdAt
-            viewerCount = savedState.viewerCount
-            durationSeconds = savedState.durationSeconds
-            videoType = savedState.videoType
-            videoOffsetSeconds = savedState.videoOffsetSeconds
-            videoCreatedAt = savedState.videoCreatedAt
-            videoAnimatedPreviewURL = savedState.videoAnimatedPreviewURL
-            savedPosition = savedState.position
-            paused = savedState.paused
-            qualities = savedState.qualities?.let { qualities ->
-                xtraModule.json.decodeFromString<JsonArray>(qualities).map {
-                    xtraModule.json.decodeFromJsonElement<VideoQuality>(it)
-                }
+        savedState?.let { restorePlaybackState(it) }
+    }
+
+    protected fun restorePlaybackState(savedState: PlaybackState) {
+        type = savedState.type
+        streamId = savedState.streamId
+        videoId = savedState.videoId
+        clipId = savedState.clipId
+        offlineVideoId = savedState.offlineVideoId
+        channelId = savedState.channelId
+        channelLogin = savedState.channelLogin
+        channelName = savedState.channelName
+        channelImage = savedState.channelImage
+        gameId = savedState.gameId
+        gameSlug = savedState.gameSlug
+        gameName = savedState.gameName
+        title = savedState.title
+        thumbnail = savedState.thumbnail
+        createdAt = savedState.createdAt
+        viewerCount = savedState.viewerCount
+        durationSeconds = savedState.durationSeconds
+        videoType = savedState.videoType
+        videoOffsetSeconds = savedState.videoOffsetSeconds
+        videoCreatedAt = savedState.videoCreatedAt
+        videoAnimatedPreviewURL = savedState.videoAnimatedPreviewURL
+        savedPosition = savedState.position
+        paused = savedState.paused
+        qualities = savedState.qualities?.let { qualities ->
+            xtraModule.json.decodeFromString<JsonArray>(qualities).map {
+                xtraModule.json.decodeFromJsonElement<VideoQuality>(it)
             }
-            quality = savedState.quality?.let { xtraModule.json.decodeFromString(it) }
-            previousQuality = savedState.previousQuality?.let { xtraModule.json.decodeFromString(it) }
-            restoreQuality = savedState.restoreQuality
-            playlistUrl = savedState.playlistUrl
-            restorePlaylist = savedState.restorePlaylist
-            useCustomProxy = savedState.useCustomProxy
-            currentCustomProxy = savedState.currentCustomProxy
-            useStreamProxy = savedState.useStreamProxy
-            currentStreamProxy = savedState.currentStreamProxy
-            skipAccessToken = savedState.skipAccessToken
         }
+        quality = savedState.quality?.let { xtraModule.json.decodeFromString(it) }
+        previousQuality = savedState.previousQuality?.let { xtraModule.json.decodeFromString(it) }
+        restoreQuality = savedState.restoreQuality
+        playlistUrl = savedState.playlistUrl
+        restorePlaylist = savedState.restorePlaylist
+        useCustomProxy = savedState.useCustomProxy
+        currentCustomProxy = savedState.currentCustomProxy
+        useStreamProxy = savedState.useStreamProxy
+        currentStreamProxy = savedState.currentStreamProxy
+        skipAccessToken = savedState.skipAccessToken
     }
 
     protected suspend fun savePlaybackState(position: Long?, paused: Boolean) {
